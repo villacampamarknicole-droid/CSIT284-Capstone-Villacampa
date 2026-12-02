@@ -1,85 +1,101 @@
 import 'package:firebase_database/firebase_database.dart';
-import 'package:capstone_villacampa/models/items.dart';
+import '../models/items.dart';
 
 class DatabaseService {
-  final DatabaseReference _db = FirebaseDatabase.instance.ref();
+  final DatabaseReference _itemsRef = FirebaseDatabase.instance.ref('items');
 
-  DatabaseReference get _itemsRef => _db.child('items');
-  DatabaseReference get _claimedItemsRef => _db.child('claimed_items');
+  Future<void> addItem(Item item) async {
+    final newRef = _itemsRef.push();
+    final itemId =
+        newRef.key ?? DateTime.now().millisecondsSinceEpoch.toString();
 
-  Stream<List<Item>> watchItems() {
+    final itemToSave = item.copyWith(
+      id: itemId,
+      imageUrl: item.imageUrl?.trim() ?? '',
+    );
+
+    await newRef.set(itemToSave.toMap());
+  }
+
+  Future<void> updateItem(Item item) async {
+    final cleanId = item.id.trim();
+    if (cleanId.isEmpty) return;
+
+    final itemToSave = item.copyWith(
+      imageUrl: item.imageUrl?.trim() ?? '',
+    );
+
+    await _itemsRef.child(cleanId).update(itemToSave.toMap());
+  }
+
+  Stream<List<Item>> streamItems() {
     return _itemsRef.onValue.map((event) {
-      final raw = event.snapshot.value;
-      if (raw == null) return <Item>[];
+      final value = event.snapshot.value;
+      if (value == null) return <Item>[];
 
-      final List<Item> items = [];
-      if (raw is Map) {
-        raw.forEach((key, value) {
-          if (value is Map) {
-            final map = Map<String, dynamic>.from(value);
-            items.add(Item.fromMap(key.toString(), map));
+      final list = <Item>[];
+
+      if (value is Map) {
+        value.forEach((key, entry) {
+          if (entry is Map) {
+            list.add(Item.fromMap(entry, fallbackId: key.toString()));
           }
         });
-      } else if (raw is List) {
-        for (var i = 0; i < raw.length; i++) {
-          final value = raw[i];
-          if (value is Map) {
-            final map = Map<String, dynamic>.from(value);
-            items.add(Item.fromMap(i.toString(), map));
+      } else if (value is List) {
+        for (var i = 0; i < value.length; i++) {
+          final entry = value[i];
+          if (entry is Map) {
+            list.add(Item.fromMap(entry, fallbackId: i.toString()));
           }
         }
       }
 
-      return items.where((item) => !item.isClaimed).toList();
+      list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      return list;
     });
   }
 
   Stream<List<Item>> watchClaimedItems() {
-    return _claimedItemsRef.onValue.map((event) {
-      final raw = event.snapshot.value;
-      if (raw == null) return <Item>[];
+    return streamItems().map(
+      (items) => items.where((item) => item.isClaimed).toList(),
+    );
+  }
 
-      final List<Item> claimed = [];
-      if (raw is Map) {
-        raw.forEach((key, value) {
-          if (value is Map) {
-            final map = Map<String, dynamic>.from(value);
-            claimed.add(Item.fromMap(key.toString(), map));
-          }
-        });
-      } else if (raw is List) {
-        for (var i = 0; i < raw.length; i++) {
-          final value = raw[i];
-          if (value is Map) {
-            final map = Map<String, dynamic>.from(value);
-            claimed.add(Item.fromMap(i.toString(), map));
-          }
-        }
-      }
+  Future<void> markAsClaimed(Item item, {required String claimedBy}) async {
+    final cleanId = item.id.trim();
+    if (cleanId.isEmpty) return;
 
-      return claimed;
+    final now = DateTime.now();
+    await _itemsRef.child(cleanId).update({
+      'isClaimed': true,
+      'claimedBy': claimedBy.trim(),
+      'claimedAt': now.toIso8601String(),
     });
   }
 
-  Future<void> addItem(Item item) async {
-    await _itemsRef.child(item.id).set(item.toMap());
+  Future<void> markAsUnclaimed(Item item) async {
+    final cleanId = item.id.trim();
+    if (cleanId.isEmpty) return;
+
+    await _itemsRef.child(cleanId).update({
+      'isClaimed': false,
+      'claimedBy': null,
+      'claimedAt': null,
+    });
   }
 
-  Future<void> markItemAsClaimed(Item item) async {
-    final claimedMap = item.toMap();
-    claimedMap['isClaimed'] = true;
-    claimedMap['claimedAt'] = DateTime.now().toIso8601String();
-
-    await _claimedItemsRef.child(item.id).set(claimedMap);
-    await _itemsRef.child(item.id).remove();
-  }
-
-  Future<void> seedInitialItems(List<Item> initialItems) async {
-    final snapshot = await _itemsRef.get();
-    if (snapshot.exists) return;
-
-    for (final item in initialItems) {
-      await _itemsRef.child(item.id).set(item.toMap());
+  Future<void> toggleClaimed(Item item) async {
+    if (item.isClaimed) {
+      await markAsUnclaimed(item);
+    } else {
+      await markAsClaimed(item, claimedBy: 'Verified on Campus');
     }
+  }
+
+  Future<void> deleteItem(Item item) async {
+    final cleanId = item.id.trim();
+    if (cleanId.isEmpty) return;
+
+    await _itemsRef.child(cleanId).remove();
   }
 }
